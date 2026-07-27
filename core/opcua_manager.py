@@ -39,6 +39,32 @@ class OpcUaManagerError(Exception):
     """The only exception OpcUaManager raises to its callers."""
 
 
+def coerce_value(value, variant_type: ua.VariantType):
+    """Convert ``value`` (possibly a string) to a Python value matching
+    the OPC UA ``variant_type``.
+
+    UI widgets produce strings ("21.5", "true"), so both the client's
+    write dialog and the practice server's add-variable form funnel
+    through this one function. Raises ValueError/TypeError on nonsense.
+    """
+    if variant_type == ua.VariantType.Boolean:
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "on", "yes")
+        return bool(value)
+    if variant_type in (ua.VariantType.Double, ua.VariantType.Float):
+        return float(value)
+    if variant_type in (
+        ua.VariantType.SByte, ua.VariantType.Byte,
+        ua.VariantType.Int16, ua.VariantType.UInt16,
+        ua.VariantType.Int32, ua.VariantType.UInt32,
+        ua.VariantType.Int64, ua.VariantType.UInt64,
+    ):
+        return int(value)
+    if variant_type == ua.VariantType.String:
+        return str(value)
+    return value  # anything exotic is passed through as-is
+
+
 class OpcUaManager:
     """Owns the OPC UA session and all state the UI observes."""
 
@@ -172,7 +198,7 @@ class OpcUaManager:
         node = self._get_node(node_id)
         try:
             variant_type = await node.read_data_type_as_variant_type()
-            coerced = self._coerce(value, variant_type)
+            coerced = coerce_value(value, variant_type)
             await node.write_value(ua.Variant(coerced, variant_type))
         except (ua.UaError, OSError, asyncio.TimeoutError, ValueError, TypeError) as exc:
             raise self._error(f"Write to {node_id} failed", exc)
@@ -285,26 +311,6 @@ class OpcUaManager:
         """
         status = data_value.StatusCode
         return status.name if status is not None else "Good"
-
-    @staticmethod
-    def _coerce(value, variant_type: ua.VariantType):
-        """Convert ``value`` (possibly a string) to the node's type."""
-        if variant_type == ua.VariantType.Boolean:
-            if isinstance(value, str):
-                return value.strip().lower() in ("true", "1", "on", "yes")
-            return bool(value)
-        if variant_type in (ua.VariantType.Double, ua.VariantType.Float):
-            return float(value)
-        if variant_type in (
-            ua.VariantType.SByte, ua.VariantType.Byte,
-            ua.VariantType.Int16, ua.VariantType.UInt16,
-            ua.VariantType.Int32, ua.VariantType.UInt32,
-            ua.VariantType.Int64, ua.VariantType.UInt64,
-        ):
-            return int(value)
-        if variant_type == ua.VariantType.String:
-            return str(value)
-        return value  # anything exotic is passed through as-is
 
     def _error(self, message: str, exc: Exception) -> OpcUaManagerError:
         """Log a failure and build the single error type callers see."""

@@ -1,12 +1,19 @@
-"""NodeScope client GUI (NiceGUI).
+"""NodeScope GUI (NiceGUI): two tabs, Server and Client.
 
-Phase 3 scope: connection bar, lazy-loading address-space tree, on-demand
-value reads, protocol log and notifications. Subscriptions, writes and
-trend charts arrive in Phase 4.
+* **Server tab** controls the embedded practice server (start/stop on a
+  chosen port, live table of served variables, form to create dynamic
+  variables with a simulation profile and per-variable interval).
+* **Client tab** is the OPC UA explorer: connection bar, lazy-loading
+  address-space tree, on-demand value reads, protocol log. It can point
+  at the embedded server (opc.tcp://localhost:4840) or at any external
+  one. Subscriptions, writes and trend charts arrive in Phase 5.
 
-Everything runs in ONE asyncio event loop: NiceGUI's UI events and the
-asyncua client share it, so there are no threads and no queues — an
-event handler simply ``await``s the OPC UA operation it needs.
+Everything runs in ONE asyncio event loop: NiceGUI's UI events, the
+embedded asyncua server and the asyncua client all share it, so there
+are no threads and no queues — an event handler simply ``await``s the
+OPC UA operation it needs. Even though server and client live in the
+same process, they talk real OPC UA over TCP: any external application
+(UaExpert, a script, another NodeScope) can join in.
 
 Run:
 
@@ -31,13 +38,16 @@ import argparse
 
 from nicegui import app, ui
 
-from core import OpcUaManager, OpcUaManagerError
+from core import (OpcUaManager, OpcUaManagerError, PracticeServer,
+                  PracticeServerError)
+from core.practice_server import DEFAULT_PORT, PROFILES, SUPPORTED_TYPES
 
 DEFAULT_URL = "opc.tcp://localhost:4840"
 ROOT_NODE_ID = "i=84"                # the standard OPC UA "Root" folder
 PLACEHOLDER_SUFFIX = "::placeholder"  # marks fake "Loading ..." tree entries
 
-manager = OpcUaManager()
+manager = OpcUaManager()    # the Client tab's OPC UA client
+practice = PracticeServer()  # the Server tab's embedded practice server
 
 # ---------------------------------------------------------------------------
 # Tree model (plain data, no UI): the ui.tree widget renders this list and
@@ -198,45 +208,157 @@ async def read_selected() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Server tab handlers. Same error contract as the client: PracticeServer
+# raises a single PracticeServerError type, turned into a red toast here.
+# ---------------------------------------------------------------------------
+
+VARIABLE_COLUMNS = [
+    {"name": "name", "label": "Name", "field": "name", "align": "left"},
+    {"name": "type", "label": "Type", "field": "type"},
+    {"name": "value", "label": "Value", "field": "value"},
+    {"name": "profile", "label": "Profile", "field": "profile"},
+    {"name": "interval", "label": "Interval [s]", "field": "interval"},
+    {"name": "writable", "label": "Writable", "field": "writable"},
+]
+
+
+async def refresh_variables() -> None:
+    """Timer callback: pull current values into the variables table."""
+    if not practice.running:
+        return
+    rows = []
+    for row in await practice.variables_info():
+        value = row["value"]
+        rows.append({
+            **row,
+            "value": f"{value:.3f}" if isinstance(value, float) else str(value),
+            "writable": "yes" if row["writable"] else "no",
+        })
+    variables_table.props["rows"] = rows
+
+
+async def on_start_server() -> None:
+    try:
+        await practice.start(int(port_input.value))
+    except PracticeServerError as exc:
+        ui.notify(str(exc), type="negative")
+        return
+    await refresh_variables()
+    ui.notify(f"Practice server running on port {practice.port}", type="positive")
+
+
+async def on_stop_server() -> None:
+    await practice.stop()
+    variables_table.props["rows"] = []
+    ui.notify("Practice server stopped", type="info")
+
+
+async def on_add_variable() -> None:
+    try:
+        await practice.add_variable(
+            variable_name_input.value,
+            variable_type_select.value,
+            variable_initial_input.value,
+            profile=variable_profile_select.value,
+            interval=variable_interval_input.value,
+        )
+    except PracticeServerError as exc:
+        ui.notify(str(exc), type="negative")
+        return
+    ui.notify(f"Variable {variable_name_input.value.strip()!r} created",
+              type="positive")
+    variable_name_input.set_value("")
+    await refresh_variables()
+
+
+# ---------------------------------------------------------------------------
 # Layout
 # ---------------------------------------------------------------------------
 
 with ui.header().classes("items-center"):
     ui.label("NodeScope").classes("text-lg font-bold")
-    ui.label("OPC UA explorer").classes("opacity-70")
+    ui.label("OPC UA practice server & explorer").classes("opacity-70")
 
-with ui.row().classes("w-full items-end px-4"):
-    url_input = ui.input("Server URL", value=DEFAULT_URL).classes("grow")
-    connect_button = ui.button("Connect", on_click=on_connect)
-    disconnect_button = ui.button("Disconnect", on_click=on_disconnect)
-    status_label = ui.label().classes("italic pb-2")
+with ui.tabs().classes("w-full") as tabs:
+    server_tab = ui.tab("Server")
+    client_tab = ui.tab("Client")
 
-# The UI reflects manager state by *binding*, not by manual refreshes:
+with ui.tab_panels(tabs, value=server_tab).classes("w-full"):
+
+    # ------------------------- Server tab -------------------------
+    with ui.tab_panel(server_tab):
+        with ui.row().classes("w-full items-end"):
+            port_input = ui.number("Port", value=DEFAULT_PORT,
+                                   min=1, max=65535, precision=0)
+            start_button = ui.button("Start server", on_click=on_start_server)
+            stop_button = ui.button("Stop server", on_click=on_stop_server)
+            server_status_label = ui.label().classes("italic pb-2")
+
+        with ui.card().classes("w-full"):
+            ui.label("Served variables").classes("font-bold")
+            variables_table = ui.table(columns=VARIABLE_COLUMNS, rows=[],
+                                       row_key="name").classes("w-full")
+
+        with ui.card().classes("w-full"):
+            ui.label("Add variable").classes("font-bold")
+            ui.label("Dynamic variables live under Plant, are writable by "
+                     "clients, and vanish when the server stops (they only "
+                     "exist in memory).").classes("text-sm opacity-70")
+            with ui.row().classes("w-full items-end"):
+                variable_name_input = ui.input("Name")
+                variable_type_select = ui.select(list(SUPPORTED_TYPES),
+                                                 value="Double", label="Type")
+                variable_initial_input = ui.input("Initial value", value="0")
+                variable_profile_select = ui.select(list(PROFILES),
+                                                    value="static",
+                                                    label="Profile")
+                variable_interval_input = ui.number("Interval [s]", value=1.0,
+                                                    min=0.1, max=3600.0,
+                                                    step=0.1)
+                ui.button("Add", on_click=on_add_variable)
+
+    # ------------------------- Client tab -------------------------
+    with ui.tab_panel(client_tab):
+        with ui.row().classes("w-full items-end"):
+            url_input = ui.input("Server URL", value=DEFAULT_URL).classes("grow")
+            connect_button = ui.button("Connect", on_click=on_connect)
+            disconnect_button = ui.button("Disconnect", on_click=on_disconnect)
+            status_label = ui.label().classes("italic pb-2")
+
+        with ui.row().classes("w-full items-stretch"):
+            with ui.card().classes("w-1/2"):
+                ui.label("Address space").classes("font-bold")
+                tree = ui.tree(tree_nodes, node_key="id",
+                               on_expand=on_expand, on_select=on_select)
+
+            with ui.card().classes("grow"):
+                ui.label("Node details").classes("font-bold")
+                details = ui.markdown("*Nothing selected.*")
+                ui.button("Read again", on_click=read_selected)
+
+        with ui.card().classes("w-full"):
+            ui.label("Protocol log").classes("font-bold")
+            protocol_log = ui.log(max_lines=200).classes("w-full h-48")
+
+# The UI reflects manager/server state by *binding*, not manual refreshes:
 status_label.bind_text_from(manager, "status_text")
 connect_button.bind_enabled_from(manager, "connected", backward=lambda c: not c)
 disconnect_button.bind_enabled_from(manager, "connected")
+server_status_label.bind_text_from(practice, "status_text")
+start_button.bind_enabled_from(practice, "running", backward=lambda r: not r)
+stop_button.bind_enabled_from(practice, "running")
 
-with ui.row().classes("w-full px-4 items-stretch"):
-    with ui.card().classes("w-1/2"):
-        ui.label("Address space").classes("font-bold")
-        tree = ui.tree(tree_nodes, node_key="id",
-                       on_expand=on_expand, on_select=on_select)
-
-    with ui.card().classes("grow"):
-        ui.label("Node details").classes("font-bold")
-        details = ui.markdown("*Nothing selected.*")
-        ui.button("Read again", on_click=read_selected)
-
-with ui.card().classes("w-full mx-4"):
-    ui.label("Protocol log").classes("font-bold")
-    protocol_log = ui.log(max_lines=200).classes("w-full h-48")
+# The variables table has no OPC UA subscription (that is client-side
+# machinery, Phase 5): a plain 1 s timer re-reads the served values.
+ui.timer(1.0, refresh_variables)
 
 # Feed the log widget straight from the manager (single event loop, so
 # this callback always runs in the UI's own loop — no locking needed).
 manager.on_log = protocol_log.push
 
-# Close the OPC UA session when the window/app is closed.
+# Close the OPC UA session and the embedded server when the app closes.
 app.on_shutdown(manager.disconnect)
+app.on_shutdown(practice.stop)
 
 
 if __name__ in {"__main__", "__mp_main__"}:
