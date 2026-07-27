@@ -1,0 +1,18 @@
+# Planning / assistant files (local only, not part of the published project)
+proyect_plan.md
+CLAUDE.md
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# IDE
+.idea/
+.vscode/
+
+# Environments (the conda env lives outside the repo, but just in case)
+.venv/
+venv/

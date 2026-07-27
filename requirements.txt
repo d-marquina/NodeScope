@@ -1,0 +1,13 @@
+# NodeScope — dependencias de runtime
+# Instalación (dentro del entorno conda activado):
+#   pip install -r requirements.txt
+# Versiones verificadas en PyPI el 2026-07-27. Requiere Python >= 3.10.
+
+# Cliente/servidor OPC UA (asyncio nativo)
+asyncua==2.0.1
+
+# GUI. El extra [native] instala pywebview para el modo ventana nativa (native=True)
+nicegui[native]==3.15.0
+
+# --- Empaquetado (solo CI / Fase 5; no necesario para desarrollar) ---
+# pyinstaller>=6.0
