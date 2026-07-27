@@ -20,6 +20,7 @@ Error-handling contract (see project plan, section 3.2):
 import asyncio
 import logging
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime
 
 from asyncua import Client, Node, ua
@@ -54,6 +55,10 @@ class OpcUaManager:
         self.trend_buffers: dict[str, deque] = {}
         # Protocol log: newest lines are appended at the end
         self.log_lines: deque[str] = deque(maxlen=LOG_SIZE)
+        # Optional hook the UI sets to receive each new log line live
+        # (e.g. manager.on_log = ui_log.push). Kept as a plain callable
+        # so this module stays free of any UI import.
+        self.on_log: Callable[[str], None] | None = None
 
         # --- Internal bookkeeping for subscriptions ---
         self._subscription = None            # single asyncua subscription
@@ -313,3 +318,5 @@ class OpcUaManager:
         line = f"{datetime.now().strftime('%H:%M:%S')} {message}"
         self.log_lines.append(line)
         logger.debug(message)
+        if self.on_log is not None:
+            self.on_log(line)
